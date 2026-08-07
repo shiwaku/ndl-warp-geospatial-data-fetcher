@@ -77,6 +77,8 @@ FORMATS: tuple[GeoFormat, ...] = (
     GeoFormat("lzh", "LZH", CONTAINER, (".lzh", ".lha"), (b"-lh", b"-lz"), magic_offset=2,
               note="2000年代の日本の官公庁配布物では zip より一般的だった"),
     GeoFormat("gzip", "gzip", CONTAINER, (".gz", ".tgz"), (b"\x1f\x8b",)),
+    # tar の署名はオフセット257。単体で配布されることは稀だが .tar.gz の中身がこれ。
+    GeoFormat("tar", "tar", CONTAINER, (".tar",), (b"ustar",), magic_offset=257),
     GeoFormat("sevenzip", "7z", CONTAINER, (".7z",), (b"7z\xbc\xaf\x27\x1c",)),
     GeoFormat("cab", "CAB", CONTAINER, (".cab",), (b"MSCF",)),
     GeoFormat("sfx", "自己解凍書庫", CONTAINER, (".exe",), (b"MZ",),
@@ -99,7 +101,7 @@ for _f in FORMATS:
 # コンテナや汎用拡張子は、それ単体では地理空間データの証拠にならない。
 # リンクテキストなど別の手がかりと合わせて判断する。
 AMBIGUOUS_EXTENSIONS = frozenset(
-    {".zip", ".lzh", ".lha", ".exe", ".gz", ".tgz", ".7z", ".cab",
+    {".zip", ".lzh", ".lha", ".exe", ".gz", ".tgz", ".tar", ".7z", ".cab",
      ".csv", ".tsv", ".txt", ".xml", ".xls", ".xlsx", ".tif", ".tiff"}
 )
 

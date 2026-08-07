@@ -13,14 +13,15 @@
 避けたい事態そのもの。`live` マーカーは `pyproject.toml` で既定から除外してある。
 
 ```console
-$ pytest              # 144件。WARP には接続しない
+$ pytest              # 284件。WARP には接続しない
 $ pytest -m live      # 3件。本物の WARP に数リクエスト投げる
 ```
 
 ## ファイル配置
 
 ```
-conftest.py                     モック用の道具（make_client / warp_handler）
+conftest.py                     モック用の道具（make_client / warp_handler）と
+                                合成データの組み立て（make_zip / make_shp / make_dbf）
 
 fixtures/                       WARP から記録した実際の応答
   timemap_kantou.link             TimeMap（収集14回）
@@ -43,6 +44,11 @@ test_resolve.py                 コレクションIDの解決
 test_fetch.py                   生データ取得（ラッパー検知・キャッシュ）
 test_discover.py                クロールと候補抽出
 test_search.py                  全文検索の解析
+test_encoding.py                文字コード判定（cp932 / euc-jp / utf-8）
+test_archive.py                 アーカイブ展開と cp932 ファイル名復元
+test_shapefile.py               shp / dbf の自前パーサ
+test_identify.py                素性判定（形式・測地系・座標品質）
+test_cli_identify.py            identify コマンド（WARP を叩かないこと）
 test_groundwater2003.py         実データによる回帰テスト
 test_repo_hygiene.py            リポジトリ自体の健全性（下記）
 test_live.py                    本物の WARP への疎通（live マーカー）
@@ -63,7 +69,8 @@ test_live.py                    本物の WARP への疎通（live マーカー�
 あわせて「WARP 由来のデータが `tests/data/` の外に置かれていないか」も見ている。
 
 `test_*.py` はモジュール名が `warpgeo/` の対応するモジュールと1対1になっている。
-`test_groundwater2003.py` と `test_live.py` だけが例外で、こちらは層をまたぐ。
+`test_groundwater2003.py`・`test_cli_identify.py`・`test_live.py` だけが例外で、
+こちらは層をまたぐ。
 
 ## fixtures と data の違い
 
@@ -95,3 +102,22 @@ def test_なにか():
 `log` を渡すと投げられたURLが順に入るので、
 「余計なリクエストを投げていないか」を検証できる。
 この道具では**リクエスト数そのものが仕様**なので、そこを確かめるテストが何本かある。
+
+## 合成データの書き方
+
+Layer3（展開・素性判定）は、実データでは再現できない壊れ方も扱う必要がある——
+途中で切れた shp、削除フラグの立ったレコード、入れ子の書庫、上限に当たる件数。
+その材料は `conftest.py` に集約してある。
+
+```python
+from conftest import make_zip, make_shp, make_dbf
+
+data = make_zip({"関東.shp": make_shp([(139.0, 35.0)])}, cp932_names=True)
+```
+
+`cp932_names=True` は、当時の Windows 製ツールと同じ「UTF-8 フラグを立てずに
+cp932 のバイト列を名前に書く」書き方を再現する。`zipfile` の公開APIは
+非ASCIIの名前を必ず UTF-8＋フラグで書いてしまうので、
+`conftest.Cp932ZipInfo` で内部メソッドを差し替えている。
+**実データの壊れ方を合成で再現するために必要な細工**であって、
+本番のコードがこれに依存しているわけではない。

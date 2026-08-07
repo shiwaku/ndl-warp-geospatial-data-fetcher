@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import io
+import struct
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +17,7 @@ import httpx
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
+DATA = Path(__file__).parent / "data" / "groundwater2003"
 
 # 実物の値。fixtures はこの組み合わせを 2026-08-07 に記録したもの。
 ORIGINAL_ZIP = "http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip"
@@ -69,3 +73,86 @@ def warp_handler(
         return httpx.Response(404, text="unexpected")
 
     return handler
+
+
+# -- 合成データの組み立て ------------------------------------------------------
+#
+# Layer3（展開・素性判定）のテストは、実データでは再現できない壊れ方
+# （途中で切れた shp、削除フラグ、入れ子の書庫）を確かめる必要がある。
+# その材料をここに集約する。
+
+
+class Cp932ZipInfo(zipfile.ZipInfo):
+    """UTF-8 フラグを立てず cp932 のバイト列を名前に書く ZipInfo。
+
+    当時の Windows 製ツールが作った zip はこうなっている。`zipfile` の公開APIは
+    非ASCIIの名前を必ず UTF-8＋フラグで書くので、実物と同じバイト並びを作るには
+    ここを差し替えるしかない。**実データの壊れ方を合成で再現するための細工。**
+    """
+
+    def _encodeFilenameFlags(self):  # noqa: N802 - zipfile 側の名前に合わせる
+        return self.filename.encode("cp932"), 0
+
+
+def make_zip(entries: dict[str, bytes], *, cp932_names: bool = False) -> bytes:
+    """`cp932_names=True` で当時の Windows 製ツールと同じ書き方を再現する。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            if cp932_names:
+                info = Cp932ZipInfo(name)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, data)
+            else:
+                zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def make_shp(points: list[tuple[float, float]], shape_type: int = 1) -> bytes:
+    """点シェープファイルを組み立てる。ヘッダの長さも実物と同じく整合させる。"""
+    body = b""
+    for i, (x, y) in enumerate(points, start=1):
+        content = struct.pack("<i", shape_type) + struct.pack("<2d", x, y)
+        body += struct.pack(">ii", i, len(content) // 2) + content
+
+    xs = [p[0] for p in points] or [0.0]
+    ys = [p[1] for p in points] or [0.0]
+    header = (
+        struct.pack(">i", 9994) + b"\x00" * 20
+        + struct.pack(">i", (100 + len(body)) // 2)
+        + struct.pack("<ii", 1000, shape_type)
+        + struct.pack("<4d", min(xs), min(ys), max(xs), max(ys))
+        + b"\x00" * 32
+    )
+    return header + body
+
+
+def make_dbf(
+    fields: list[tuple[str, str, int]],
+    rows: list[list[str]],
+    *,
+    encoding: str = "cp932",
+    deleted: frozenset[int] | set[int] = frozenset(),
+) -> bytes:
+    """dBASE III+ の dbf を組み立てる。`deleted` に入れた行番号に削除フラグを立てる。"""
+    header_length = 32 + 32 * len(fields) + 1
+    record_length = 1 + sum(size for _, _, size in fields)
+    header = (
+        b"\x03" + bytes([26, 8, 7])
+        + struct.pack("<IHH", len(rows), header_length, record_length)
+        + b"\x00" * 20
+    )
+    for name, ftype, size in fields:
+        header += (
+            name.encode("ascii").ljust(11, b"\x00")
+            + ftype.encode("ascii") + b"\x00" * 4
+            + bytes([size, 0]) + b"\x00" * 14
+        )
+    header += b"\x0d"
+
+    body = b""
+    for i, row in enumerate(rows):
+        body += b"*" if i in deleted else b" "
+        for (_, _, size), value in zip(fields, row, strict=True):
+            body += value.encode(encoding).ljust(size, b" ")[:size]
+    return header + body + b"\x1a"

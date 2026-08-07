@@ -43,7 +43,11 @@ TimeMap にも API にも出てこない（閲覧用HTMLの iframe から抜く�
 $ pip install git+https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher.git
 ```
 
-Python 3.11 以上。依存は `httpx` のみ（変換層を使う場合は `[convert]` を追加）。
+Python 3.11 以上。依存は `httpx` のみ。
+
+発見・取得・**素性判定まで標準ライブラリだけで動く**。
+GDAL も geopandas も要らない。取り出したデータを実際に変換する段（Layer 4）で
+初めて `[convert]` を足す。
 
 ## 使い方
 
@@ -66,6 +70,9 @@ $ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html \
 
 # 4. 取得する
 $ warpgeo fetch --manifest work/manifest.jsonl --output out/
+
+# 5. 中身を開いて素性を確かめる（WARP には繋がない）
+$ warpgeo identify
 ```
 
 ### 実例: 2003年版・地下水データベース
@@ -87,6 +94,50 @@ $ warpgeo fetch --manifest work/manifest_region.jsonl
 ```
 
 8本を展開すると合計 **57,847 点**。先行事例の記載値と一致する。
+
+## 素性判定（identify）
+
+取得したバイト列を開いて中身を確かめる。**ここが単なるダウンローダとの差。**
+
+```console
+$ warpgeo identify
+kantou.zip
+  関東  [Shapefile] Point  11,361 件  cp932
+      範囲 138.42186,33.10002 - 140.84361,37.10863
+      測地系 JGD2000（変換済みフラグ列）/ EPSG:4612 / 測地系変換 不要
+      ⚠ S_TKY2JGD が示すとおり測地系変換は済んでいる。**二重変換の禁止** —
+        日本測地系とみなして再変換すると北483m・西334mずれる。
+      座標品質 一意 4,936 / 同一地点 1,189 / 代表点の疑い 5,236（46.1%）
+      注意 PH: 数値列の 77.2% が 0。空欄が 0 で埋められていれば真の 0 と区別できない
+      註 prj が無い（座標系の宣言が原本に無い）
+```
+
+やっていること。
+
+- **展開** — zip / lzh / gzip / tar / 自己解凍 exe を再帰的に開く。
+  zip 内のファイル名が cp932 のまま入っていれば復元する（`関東.shp` が読めるようになる）
+- **形式判定** — 拡張子ではなく中身で決める。`.shp` と `.dbf` と `.shx` は
+  1つのデータセットとしてまとめる
+- **文字コード判定** — cp932 / euc-jp / utf-8。`.cpg` があれば推定より宣言を優先する
+- **測地系判定** — `.prj`、`srsName`、そして**変換済みフラグ列**（`S_TKY2JGD` 等）を見る。
+  **根拠が無ければ「不明」と記録し、変換を下流に禁じる**
+- **座標品質** — 同一座標に別の地名が積まれている行を「代表点の疑い」として数える
+- **列の欠陥** — 空欄が 0 で埋められた数値列、数値列への非数値の混入。
+  **直さず、印を付けて残す**
+
+### 測地系を「不明」と言うこと
+
+日本の経緯度データは、日本測地系（Tokyo）でも JGD2000 でも同じレンジに収まる。
+**座標値からは区別できない。** だから根拠が無ければ `may_convert: false` として、
+下流が自動変換しないようにする。
+
+先行事例では、変換済みのデータを未変換とみなして再変換した結果、
+北483m・西334mの系統ズレが出た。判らないものを判ったことにしないのが、
+この層で一番大事な仕事になっている。
+
+判定結果は来歴付きで `work/identify.jsonl` に残る。
+`.lzh` の展開だけは標準ライブラリでできないので、
+`pip install lhafile` か `lha`／`7z` があれば使う（無ければ理由を添えて失敗として記録する）。
 
 ## 発見の3つの経路
 
@@ -169,7 +220,7 @@ WARP には Wayback の CDX API に相当するものが無く、
 |---|---|---|
 | Layer 1 | discover（TimeMap / クロール / 全文検索） | 実装済み |
 | Layer 2 | fetch（コレクションID解決・生バイト取得・来歴） | 実装済み |
-| Layer 3 | identify（展開・文字コード・CRS・座標品質） | 未実装 |
+| Layer 3 | identify（展開・文字コード・CRS・座標品質） | 実装済み |
 | Layer 4 | convert（GeoJSON / FlatGeobuf / GeoParquet） | 未実装 |
 
 設計の全体像は [`DESIGN.md`](DESIGN.md)。

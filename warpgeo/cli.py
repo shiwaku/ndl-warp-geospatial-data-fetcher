@@ -20,6 +20,7 @@ from .discover import discover
 from .errors import WarpError
 from .fetch import fetch_raw
 from .formats import FORMATS
+from .identify import Dataset, IdentifyResult, Options, identify
 from .meta import PROJECT_URL, __version__
 from .resolve import CaptureResolver
 from .search import DEFAULT_TARGETS, search_iter
@@ -109,6 +110,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_fe.add_argument("-o", "--output", type=Path, help="元のファイル名でコピーする先")
     p_fe.add_argument("--force", action="store_true", help="キャッシュを無視して取り直す")
     p_fe.add_argument("--dry-run", action="store_true", help="何を取りに行くか出すだけ")
+
+    p_id = sub.add_parser("identify", help="取得したデータを開いて中身の素性を判定する")
+    p_id.add_argument("paths", nargs="*", type=Path,
+                      help="判定するファイル（省略時は work/index.jsonl の取得物すべて）")
+    p_id.add_argument("--max-rows", type=int, default=Options().max_rows,
+                      help=f"属性を読む行数の上限（既定: {Options().max_rows:,}）")
+    p_id.add_argument("--json", action="store_true")
+    p_id.add_argument("-o", "--output", type=Path,
+                      help="結果の出力先（既定: 取得物を対象にしたときだけ work/identify.jsonl）")
+    p_id.add_argument("--no-save", action="store_true", help="ファイルに書かない")
 
     sub.add_parser("formats", help="対応形式の一覧を表示する")
     return parser
@@ -292,6 +303,126 @@ def cmd_fetch(args: argparse.Namespace, client: WarpClient) -> int:
     return 0 if failed == 0 else 1
 
 
+MAX_NOTES_SHOWN = 8
+
+
+def _print_dataset(dataset: Dataset) -> None:
+    head = f"  {dataset.name}  [{dataset.label}]"
+    if dataset.geometry:
+        head += f" {dataset.geometry}"
+    if dataset.n_features is not None:
+        head += f"  {dataset.n_features:,} 件"
+    if dataset.encoding:
+        head += f"  {dataset.encoding}"
+    print(head)
+
+    if dataset.bbox:
+        min_x, min_y, max_x, max_y = dataset.bbox
+        print(f"      範囲 {min_x:.5f},{min_y:.5f} - {max_x:.5f},{max_y:.5f}")
+
+    if (crs := dataset.crs) is not None:
+        epsg = f"EPSG:{crs.epsg}" if crs.epsg else "EPSG 不明"
+        print(f"      測地系 {crs.datum}（{crs.source}）/ {epsg} / 測地系変換 {crs.datum_shift}")
+        if crs.warning:
+            # ここを読み飛ばすと二重変換が起きる。目立たせる。
+            print(f"      ⚠ {crs.warning}")
+
+    if (quality := dataset.quality) is not None:
+        print(f"      座標品質 一意 {quality.unique:,} / 同一地点 {quality.site:,} / "
+              f"代表点の疑い {quality.fallback:,}（{quality.fallback_ratio:.1%}）"
+              f"{'  ※標本' if quality.sampled else ''}")
+
+    # 列の欠陥は数十列に及ぶことがある。画面では要点だけ出し、全部は jsonl に残す。
+    for note in dataset.notes[:MAX_NOTES_SHOWN]:
+        print(f"      注意 {note.column}: {note.detail}")
+    if len(dataset.notes) > MAX_NOTES_SHOWN:
+        print(f"      注意 ほか {len(dataset.notes) - MAX_NOTES_SHOWN} 列（全部は --json で）")
+    for caveat in dataset.caveats:
+        print(f"      註 {caveat}")
+    for problem in dataset.problems:
+        print(f"      問題 {problem}")
+
+
+def _print_result(result: IdentifyResult) -> None:
+    print(f"{result.source}")
+    for dataset in result.datasets:
+        _print_dataset(dataset)
+    for other in result.others:
+        print(f"  （{other.path}  {other.label}  {other.size:,} bytes）")
+    for failure in result.failures:
+        print(f"  展開できない {failure.path}: {failure.reason}", file=sys.stderr)
+    if result.truncated:
+        print("  ※ 上限に当たって打ち切った。件数は最小値として読むこと", file=sys.stderr)
+    if not result.datasets:
+        print("  地理空間データとして読めるものは無かった")
+
+
+def _identify_targets(args: argparse.Namespace) -> list[tuple[bytes, str, dict | None]]:
+    """(バイト列, 表示名, 来歴) の一覧を作る。来歴は取得物のときだけ付く。"""
+    if args.paths:
+        return [(path.read_bytes(), path.name, None) for path in args.paths]
+
+    store = RawStore(args.work)
+    targets: list[tuple[bytes, str, dict | None]] = []
+    for record in store:
+        if not store.exists(record):
+            print(f"  実体が無い {record.filename}（{record.sha256[:12]}）", file=sys.stderr)
+            continue
+        provenance = {
+            "original_url": record.original_url,
+            "timestamp": record.timestamp,
+            "memento_datetime": record.memento_datetime,
+            "warp_collection_id": record.warp_collection_id,
+            "warp_raw_url": record.warp_raw_url,
+            "sha256": record.sha256,
+        }
+        targets.append((store.read(record), record.filename, provenance))
+    return targets
+
+
+def cmd_identify(args: argparse.Namespace, client: WarpClient | None) -> int:
+    targets = _identify_targets(args)
+    if not targets:
+        print("判定するものが無い。ファイルを指定するか、先に fetch すること。", file=sys.stderr)
+        return 2
+
+    options = Options(max_rows=args.max_rows)
+    payloads: list[dict] = []
+    n_datasets = n_failures = 0
+
+    for data, name, provenance in targets:
+        result = identify(data, name, options=options)
+        n_datasets += len(result.datasets)
+        n_failures += len(result.failures)
+
+        payload = result.to_dict()
+        # アーカイブ由来のデータは出典が命。判定結果にも来歴をそのまま持たせる。
+        if provenance is not None:
+            payload["provenance"] = provenance
+        payloads.append(payload)
+
+        if not args.json:
+            _print_result(result)
+
+    if args.json:
+        print(json.dumps(payloads, ensure_ascii=False, indent=2))
+
+    output = args.output
+    if output is None and not args.paths and not args.no_save:
+        output = args.work / "identify.jsonl"
+    if output is not None and not args.no_save:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", encoding="utf-8") as fh:
+            for payload in payloads:
+                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        print(f"判定結果: {output}", file=sys.stderr)
+
+    sys.stdout.flush()
+    print(f"\n対象 {len(targets)} / データセット {n_datasets} / 展開できず {n_failures}",
+          file=sys.stderr)
+    return 0 if n_failures == 0 else 1
+
+
 def cmd_formats(args: argparse.Namespace, client: WarpClient) -> int:
     print(f"{'key':<12} {'種別':<10} 拡張子")
     for fmt in FORMATS:
@@ -306,8 +437,12 @@ COMMANDS = {
     "search": cmd_search,
     "discover": cmd_discover,
     "fetch": cmd_fetch,
+    "identify": cmd_identify,
     "formats": cmd_formats,
 }
+
+# WARP にアクセスしないコマンド。クライアントも案内も要らない。
+OFFLINE_COMMANDS = frozenset({"formats", "identify"})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -322,8 +457,12 @@ def main(argv: list[str] | None = None) -> int:
         level = logging.ERROR
     logging.basicConfig(level=level, format="%(levelname)s %(message)s")
 
-    if args.command == "formats":
-        return cmd_formats(args, None)  # type: ignore[arg-type]
+    if args.command in OFFLINE_COMMANDS:
+        try:
+            return COMMANDS[args.command](args, None)  # type: ignore[arg-type]
+        except WarpError as exc:
+            print(f"エラー: {exc}", file=sys.stderr)
+            return 1
 
     show_notice_once(args.work)
     try:
