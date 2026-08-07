@@ -28,8 +28,8 @@ convert = ["geopandas>=1.0", "pyogrio>=0.9", "shapely>=2.0", "pyproj>=3.6", "pya
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.urls]
-Homepage = "https://github.com/shiwaku/ndl-warp-geospatial-data-converter"
-Issues = "https://github.com/shiwaku/ndl-warp-geospatial-data-converter/issues"
+Homepage = "https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher"
+Issues = "https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher/issues"
 
 [project.scripts]
 warpgeo = "warpgeo.cli:main"

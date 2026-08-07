@@ -40,7 +40,7 @@ TimeMap にも API にも出てこない（閲覧用HTMLの iframe から抜く�
 ## インストール
 
 ```console
-$ pip install git+https://github.com/shiwaku/ndl-warp-geospatial-data-converter.git
+$ pip install git+https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher.git
 ```
 
 Python 3.11 以上。依存は `httpx` のみ（変換層を使う場合は `[convert]` を追加）。
@@ -149,9 +149,16 @@ WARP には Wayback の CDX API に相当するものが無く、
 本リポジトリの MIT ライセンスは道具にのみ適用され、取得物には及ばない。
 利用条件は取得物ごとに利用者が確認すること。
 
-**このリポジトリは WARP から取得したデータそのものを含まない。**
-成果物を公開する場合は、[先行事例](https://github.com/shiwaku/mlit-groundwater-well-registry)のように
+このリポジトリが含む WARP 由来のデータは、
+[`tests/data/groundwater2003/`](tests/data/groundwater2003/) の**テストデータだけ**（4.6MB）。
+ネットワークに繋がずに実データで回帰テストを回すために置いている。
+出典・収集日時・利用上の注意は
+[同ディレクトリの README](tests/data/groundwater2003/README.md) に明記してある。
+
+成果物としてデータを公開する場合は、
+[先行事例](https://github.com/shiwaku/mlit-groundwater-well-registry)のように
 データ案件ごとに別リポジトリを立て、そこで権利関係と品質の但し書きを個別に書くことを勧める。
+道具のリポジトリにデータを溜めるものではない。
 
 ---
 
@@ -175,4 +182,12 @@ $ pytest -m live         # WARP への疎通確認。手動でだけ実行する
 $ ruff check .
 ```
 
-CI は WARP にアクセスしない。記録済み応答（`tests/fixtures/`）で回している。
+CI は WARP にアクセスしない。記録済み応答（`tests/fixtures/`）と、
+実際に取得したシェープファイル（`tests/data/groundwater2003/`）で回している。
+
+テストデータを WARP から取り直したいときは:
+
+```console
+$ python tests/data/groundwater2003/fetch.py --verify   # 手元の sha256 を突合するだけ
+$ python tests/data/groundwater2003/fetch.py            # WARP から取り直す
+```
