@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "warpgeo"
+version = "0.1.0"
+description = "国立国会図書館 WARP にしか残っていない地理空間データを発見・取得・変換する道具"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "shiwaku" }]
+keywords = ["warp", "ndl", "web-archive", "memento", "gis", "geospatial", "japan"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Natural Language :: Japanese",
+]
+dependencies = ["httpx>=0.27"]
+
+[project.optional-dependencies]
+# Layer3/4（identify・convert）用。Layer2 だけ使うなら不要。
+convert = ["geopandas>=1.0", "pyogrio>=0.9", "shapely>=2.0", "pyproj>=3.6", "pyarrow>=16"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/shiwaku/ndl-warp-geospatial-data-converter"
+Issues = "https://github.com/shiwaku/ndl-warp-geospatial-data-converter/issues"
+
+[project.scripts]
+warpgeo = "warpgeo.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["warpgeo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: WARP に実際にアクセスするテスト（既定では実行しない）",
+]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

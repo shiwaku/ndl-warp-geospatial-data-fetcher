@@ -1,0 +1,178 @@
+# warpgeo — WARP に残された地理空間データを掘る
+
+> A toolkit for finding and retrieving geospatial data that survives only in
+> **WARP**, the National Diet Library of Japan's web archive. It handles WARP's
+> undocumented access path (collection-ID resolution, raw-byte retrieval,
+> viewer-HTML detection) and records provenance for every file. Japanese docs below.
+
+配布元のサイトが消え、Wayback Machine にも残っていない地理空間データが、
+国立国会図書館の WARP（インターネット資料収集保存事業）にだけ現存していることがある。
+それを見つけて、正しく取り出して、来歴を付けて保管するための道具。
+
+**汎用アーカイブクローラではない。** WARP に特化し、地理空間データを掘ることに特化している。
+
+きっかけは [mlit-groundwater-well-registry](https://github.com/shiwaku/mlit-groundwater-well-registry) で、
+国土交通省の地下水データベース2003年版（座標付きの深井戸 57,847点）を掘り出した作業だった。
+配布元の `tochi.mlit.go.jp` は消滅し、Wayback にも地域別 zip は無く、
+WARP が2009年に収集したものだけが現存していた。あの作業を汎用化したのがこれ。
+
+---
+
+## なぜ専用の道具が要るのか
+
+WARP から生データを取るのは、URLに `id_` を挟むだけでは済まない。
+
+```console
+$ curl -o /dev/null -w '%{http_code}\n' \
+    'https://warp.ndl.go.jp/web/20090217012940id_/http://tochi.mlit.go.jp/.../kantou.zip'
+500
+```
+
+生データを返すのは `/{コレクションID}/{ts}id_/{原URL}` だけで、そのコレクションIDは
+TimeMap にも API にも出てこない（閲覧用HTMLの iframe から抜くしかない）。
+`id_` を付け忘れると、zip を要求したのに閲覧用HTMLが 200 で返ってきて、
+気づかず保存すると後段で原因不明の展開エラーになる。
+
+こうした落とし穴を全部畳み込んであるのがこの道具。
+仕様そのものは [`docs/warp-api-notes.md`](docs/warp-api-notes.md) にまとめてあるので、
+別の言語で実装したい人はそちらだけ読めばよい。
+
+## インストール
+
+```console
+$ pip install git+https://github.com/shiwaku/ndl-warp-geospatial-data-converter.git
+```
+
+Python 3.11 以上。依存は `httpx` のみ（変換層を使う場合は `[convert]` を追加）。
+
+## 使い方
+
+段階実行が基本。`search` と `discover` は**候補を出すだけで取得はしない**。
+
+```console
+# 1. 配布ページを探す（全文検索）
+$ warpgeo search "地下水 データベース ダウンロード" --limit 20
+
+# 2. 収集日時を確認する
+$ warpgeo timemap http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip
+収集回: 14
+  20041111072814  2004-11-11 07:28:14 UTC
+  20090217012940  2009-02-17 01:29:40 UTC
+  ...
+
+# 3. 配布ページを辿って候補を集める
+$ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html \
+      --depth 0 -o work/manifest.jsonl
+
+# 4. 取得する
+$ warpgeo fetch --manifest work/manifest.jsonl --output out/
+```
+
+### 実例: 2003年版・地下水データベース
+
+`docs/recipes/` に置いてある手順をなぞると、先行事例と同じものが手に入る。
+
+```console
+$ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html --depth 0
+  [1] zip        http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip
+      «関東»
+  ...
+巡回 1 ページ / 失敗 0 / 候補 55 件（収集日時 20041111072814）
+
+$ warpgeo fetch --manifest work/manifest_region.jsonl
+  取得 kantou.zip  859,109 bytes  [zip]  @20090217012940
+  ...
+成功 8 / 失敗 0
+コレクションID解決の節約: 7 リクエスト
+```
+
+8本を展開すると合計 **57,847 点**。先行事例の記載値と一致する。
+
+## 発見の3つの経路
+
+WARP には Wayback の CDX API に相当するものが無く、
+「このディレクトリ配下のURL全部」は原理的に引けない。だから経路を使い分ける。
+
+| 経路 | 使いどころ | 限界 |
+|---|---|---|
+| `timemap` | URLが分かっている | URLが分からないと使えない |
+| `discover` | 配布ページが分かっている | 起点が要る |
+| `search` | 何も分からない | **本文テキストしか索引されていない**。zip や shp は出てこず、配布ページが出る |
+
+`search` でデータファイルを直接探そうとしても出てこない。
+配布ページを見つけて `discover` に渡す、というのが本筋。
+
+## 来歴
+
+取得物には必ず来歴が付く（`work/index.jsonl`）。
+原URL・収集日時・コレクションIDの3点が揃っていれば、第三者が同じものを再取得できる。
+
+```json
+{
+  "original_url": "http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip",
+  "timestamp": "20090217012940",
+  "memento_datetime": "2009-02-17T01:29:40+00:00",
+  "warp_collection_id": "20090319",
+  "warp_raw_url": "https://warp.ndl.go.jp/20090319/20090217012940id_/http://...",
+  "sha256": "...", "size": 859109, "sniffed_format": "zip"
+}
+```
+
+## 対応形式
+
+`warpgeo formats` で一覧できる。2000年代前半の日本の官公庁サイトが相手なので、
+現代のGIS形式だけでなく `.lzh`、自己解凍 `.exe`、`.sima`（SIMA）、`.sfc`（SXF）、
+`.dm`（数値地図）、`.mif`（MapInfo）なども候補として拾う。
+
+形式の知識は [`warpgeo/formats.py`](warpgeo/formats.py) の1つの表に集約されている。
+新しい形式への対応は、そこに1行足すだけで発見と素性判定の両方に効く。
+
+---
+
+## WARP を利用するにあたって
+
+**この道具は WARP に負荷をかけないことを最優先に作られている。**
+
+- WARP は「大規模・継続的なリクエストはIPブロックの対象」と案内している。
+  **継続的に利用する場合は WARP に事前に連絡すること。**
+  → <https://warp.ndl.go.jp/info/WARP_help.html>
+- 既定のアクセス間隔は **1リクエスト2秒・直列**。並列取得はオプションとしても実装していない。
+- User-Agent は既定でこのリポジトリのURLを名乗る。WARP 側から誰が叩いているか分かるようにするため。
+- 取得済みのバイトは内容アドレスで保管し、再実行しても取り直さない。
+- WARP の `robots.txt` は一般のUAに対し `/search` `/web/` `/20` `/collections/` を Disallow している。
+  本ツールは**低レート・件数限定の調査利用**を想定しており、網羅的なクロールに使うものではない。
+  この点を理解したうえで使うこと。
+
+### 著作権
+
+取得したコンテンツの著作権は**元の権利者**に帰属する。
+本リポジトリの MIT ライセンスは道具にのみ適用され、取得物には及ばない。
+利用条件は取得物ごとに利用者が確認すること。
+
+**このリポジトリは WARP から取得したデータそのものを含まない。**
+成果物を公開する場合は、[先行事例](https://github.com/shiwaku/mlit-groundwater-well-registry)のように
+データ案件ごとに別リポジトリを立て、そこで権利関係と品質の但し書きを個別に書くことを勧める。
+
+---
+
+## 実装状況
+
+| 層 | 内容 | 状態 |
+|---|---|---|
+| Layer 1 | discover（TimeMap / クロール / 全文検索） | 実装済み |
+| Layer 2 | fetch（コレクションID解決・生バイト取得・来歴） | 実装済み |
+| Layer 3 | identify（展開・文字コード・CRS・座標品質） | 未実装 |
+| Layer 4 | convert（GeoJSON / FlatGeobuf / GeoParquet） | 未実装 |
+
+設計の全体像は [`DESIGN.md`](DESIGN.md)。
+
+## 開発
+
+```console
+$ pip install -e '.[dev]'
+$ pytest                 # オフラインテストのみ（WARP を叩かない）
+$ pytest -m live         # WARP への疎通確認。手動でだけ実行する
+$ ruff check .
+```
+
+CI は WARP にアクセスしない。記録済み応答（`tests/fixtures/`）で回している。

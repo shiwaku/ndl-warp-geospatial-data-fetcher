@@ -1,0 +1,16 @@
+# WARP から取得したデータはリポジトリに含めない（著作権は元の権利者に帰属）
+work/
+data/
+out/
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.DS_Store
