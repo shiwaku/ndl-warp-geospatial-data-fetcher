@@ -68,7 +68,10 @@ def _tracked_files() -> list[str]:
 def test_テストデータがコミット対象に入っている():
     """`.gitignore` のアンカー漏れで tests/data/ が丸ごと無視されたことがある。"""
     tracked = _tracked_files()
-    zips = [p for p in tracked if p.startswith("tests/data/groundwater2003/") and p.endswith(".zip")]
+    zips = [
+        p for p in tracked
+        if p.startswith("tests/data/groundwater2003/") and p.endswith(".zip")
+    ]
     assert len(zips) == 8, f"テストデータが8本揃っていない: {len(zips)} 本"
 
 
