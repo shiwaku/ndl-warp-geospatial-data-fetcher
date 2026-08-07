@@ -44,8 +44,23 @@ test_fetch.py                   生データ取得（ラッパー検知・キャ
 test_discover.py                クロールと候補抽出
 test_search.py                  全文検索の解析
 test_groundwater2003.py         実データによる回帰テスト
+test_repo_hygiene.py            リポジトリ自体の健全性（下記）
 test_live.py                    本物の WARP への疎通（live マーカー）
 ```
+
+## test_repo_hygiene.py
+
+`warpgeo` のコードではなく、**リポジトリの状態**を検査する。
+ローカルでは何の異常も出ないのに公開すると壊れている、という種類の事故を止める。
+
+実際に2件やらかしたので置いてある。
+
+- `LICENSE` に日本語の但し書きを足したら、GitHub のライセンス判定が
+  MIT から `Other` (NOASSERTION) に落ちた
+- `.gitignore` の `data/` にアンカーが無く `tests/data/` まで巻き添えで無視され、
+  テストデータが1バイトもコミットされていなかった
+
+あわせて「WARP 由来のデータが `tests/data/` の外に置かれていないか」も見ている。
 
 `test_*.py` はモジュール名が `warpgeo/` の対応するモジュールと1対1になっている。
 `test_groundwater2003.py` と `test_live.py` だけが例外で、こちらは層をまたぐ。
