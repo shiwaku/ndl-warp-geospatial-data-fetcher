@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 from .client import DEFAULT_RATE, WarpClient, default_user_agent
+from .convert import FORMATS as CONVERT_FORMATS
+from .convert import POSITION_PROPERTY, ConvertError, ConvertOptions, convert
 from .discover import discover
 from .errors import WarpError
 from .fetch import fetch_raw
@@ -120,6 +122,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_id.add_argument("-o", "--output", type=Path,
                       help="結果の出力先（既定: 取得物を対象にしたときだけ work/identify.jsonl）")
     p_id.add_argument("--no-save", action="store_true", help="ファイルに書かない")
+
+    p_cv = sub.add_parser("convert", help="取得したデータを現代の形式に変換する")
+    p_cv.add_argument("paths", nargs="*", type=Path,
+                      help="変換するファイル（省略時は work/index.jsonl の取得物すべて）")
+    p_cv.add_argument("--to", choices=CONVERT_FORMATS, default="geojson",
+                      help="出力形式（既定: geojson。fgb と parquet は [convert] が要る）")
+    p_cv.add_argument("-o", "--output", type=Path, default=Path("out"),
+                      help="出力先ディレクトリ（既定: out）")
+    p_cv.add_argument("--crs", default="EPSG:4326", help="出力の座標系（既定: EPSG:4326）")
+    p_cv.add_argument("--assume-crs", metavar="EPSG",
+                      help="入力の座標系を利用者の責任で指定する（判定が「不明」のときの唯一の道）")
+    p_cv.add_argument("--numeric", action="store_true",
+                      help="数値型の列を数値に直す（既定は原本のまま文字列）")
+    p_cv.add_argument("--include-z", action="store_true", help="Z値があれば3次元で出す")
+    p_cv.add_argument("--no-position-quality", action="store_true",
+                      help=f"補助列 {POSITION_PROPERTY} を付けない")
+    p_cv.add_argument("--pretty", action="store_true", help="GeoJSON を1地物1行で書く")
+    p_cv.add_argument("--max-rows", type=int, default=Options().max_rows,
+                      help=f"属性を読む行数の上限（既定: {Options().max_rows:,}）")
 
     sub.add_parser("formats", help="対応形式の一覧を表示する")
     return parser
@@ -357,7 +378,7 @@ def _print_result(result: IdentifyResult) -> None:
         print("  地理空間データとして読めるものは無かった")
 
 
-def _identify_targets(args: argparse.Namespace) -> list[tuple[bytes, str, dict | None]]:
+def _data_targets(args: argparse.Namespace) -> list[tuple[bytes, str, dict | None]]:
     """(バイト列, 表示名, 来歴) の一覧を作る。来歴は取得物のときだけ付く。"""
     if args.paths:
         return [(path.read_bytes(), path.name, None) for path in args.paths]
@@ -381,7 +402,7 @@ def _identify_targets(args: argparse.Namespace) -> list[tuple[bytes, str, dict |
 
 
 def cmd_identify(args: argparse.Namespace, client: WarpClient | None) -> int:
-    targets = _identify_targets(args)
+    targets = _data_targets(args)
     if not targets:
         print("判定するものが無い。ファイルを指定するか、先に fetch すること。", file=sys.stderr)
         return 2
@@ -423,6 +444,67 @@ def cmd_identify(args: argparse.Namespace, client: WarpClient | None) -> int:
     return 0 if n_failures == 0 else 1
 
 
+def parse_epsg(text: str | None) -> int | None:
+    """`EPSG:4326` / `epsg:4326` / `4326` を受ける。"""
+    if text is None:
+        return None
+    cleaned = text.strip().upper().removeprefix("EPSG:").strip()
+    if not cleaned.isdigit():
+        raise WarpError(f"座標系の指定«{text}»を解釈できない（EPSG:4326 のように書くこと）")
+    return int(cleaned)
+
+
+def cmd_convert(args: argparse.Namespace, client: WarpClient | None) -> int:
+    targets = _data_targets(args)
+    if not targets:
+        print("変換するものが無い。ファイルを指定するか、先に fetch すること。", file=sys.stderr)
+        return 2
+
+    options = ConvertOptions(
+        target_epsg=parse_epsg(args.crs) or 4326,
+        assume_crs=parse_epsg(args.assume_crs),
+        numeric=args.numeric,
+        include_z=args.include_z,
+        position_quality=not args.no_position_quality,
+        pretty=args.pretty,
+        identify=Options(max_rows=args.max_rows),
+    )
+
+    written = refused = 0
+    for data, name, provenance in targets:
+        try:
+            outcome = convert(
+                data, name, args.output, to=args.to, options=options, provenance=provenance
+            )
+        except ConvertError as exc:
+            print(f"  失敗 {name}: {exc}", file=sys.stderr)
+            refused += 1
+            continue
+
+        print(name)
+        for result in outcome.results:
+            arrow = "→" if result.plan.transform else "→（座標は変換なし）"
+            print(f"  {result.path}  {result.n_features:,} 地物  "
+                  f"EPSG:{result.plan.source_epsg} {arrow} EPSG:{result.plan.target_epsg}")
+            print(f"      根拠 {result.plan.reason}")
+            for caveat in result.caveats:
+                print(f"      註 {caveat}")
+            if result.provenance_path is not None:
+                print(f"      来歴 {result.provenance_path}")
+            written += 1
+
+        # 断ったものは必ず出す。出力に無いことを「元々無かった」と読ませない。
+        for dataset_name, reason in outcome.refused:
+            print(f"  断った {dataset_name}: {reason}", file=sys.stderr)
+            refused += 1
+        for dataset_name, reason in outcome.skipped:
+            print(f"  対象外 {dataset_name}: {reason}", file=sys.stderr)
+
+    sys.stdout.flush()
+    print(f"\n書き出し {written} / 断った {refused}\n出力先: {args.output}", file=sys.stderr)
+    return 0 if refused == 0 else 1
+
+
 def cmd_formats(args: argparse.Namespace, client: WarpClient) -> int:
     print(f"{'key':<12} {'種別':<10} 拡張子")
     for fmt in FORMATS:
@@ -438,11 +520,12 @@ COMMANDS = {
     "discover": cmd_discover,
     "fetch": cmd_fetch,
     "identify": cmd_identify,
+    "convert": cmd_convert,
     "formats": cmd_formats,
 }
 
 # WARP にアクセスしないコマンド。クライアントも案内も要らない。
-OFFLINE_COMMANDS = frozenset({"formats", "identify"})
+OFFLINE_COMMANDS = frozenset({"formats", "identify", "convert"})
 
 
 def main(argv: list[str] | None = None) -> int:

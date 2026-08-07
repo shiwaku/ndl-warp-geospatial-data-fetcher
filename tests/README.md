@@ -13,7 +13,7 @@
 避けたい事態そのもの。`live` マーカーは `pyproject.toml` で既定から除外してある。
 
 ```console
-$ pytest              # 284件。WARP には接続しない
+$ pytest              # 328件。WARP には接続しない
 $ pytest -m live      # 3件。本物の WARP に数リクエスト投げる
 ```
 
@@ -48,7 +48,9 @@ test_encoding.py                文字コード判定（cp932 / euc-jp / utf-8�
 test_archive.py                 アーカイブ展開と cp932 ファイル名復元
 test_shapefile.py               shp / dbf の自前パーサ
 test_identify.py                素性判定（形式・測地系・座標品質）
+test_convert.py                 変換（二重変換の禁止・来歴の埋め込み・幾何）
 test_cli_identify.py            identify コマンド（WARP を叩かないこと）
+test_cli_convert.py             convert コマンド（断ったものが必ず出ること）
 test_groundwater2003.py         実データによる回帰テスト
 test_repo_hygiene.py            リポジトリ自体の健全性（下記）
 test_live.py                    本物の WARP への疎通（live マーカー）
@@ -69,7 +71,7 @@ test_live.py                    本物の WARP への疎通（live マーカー�
 あわせて「WARP 由来のデータが `tests/data/` の外に置かれていないか」も見ている。
 
 `test_*.py` はモジュール名が `warpgeo/` の対応するモジュールと1対1になっている。
-`test_groundwater2003.py`・`test_cli_identify.py`・`test_live.py` だけが例外で、
+`test_groundwater2003.py`・`test_cli_*.py`・`test_live.py` だけが例外で、
 こちらは層をまたぐ。
 
 ## fixtures と data の違い

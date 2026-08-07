@@ -271,6 +271,53 @@ class CoordinateQuality:
         return {**asdict(self), "fallback_ratio": round(self.fallback_ratio, 4)}
 
 
+POSITION_UNIQUE = "unique"
+POSITION_SITE = "site"
+POSITION_FALLBACK = "fallback"
+
+
+@dataclass(frozen=True)
+class PositionAssessment:
+    """1行ごとの座標の質。変換層はこの `labels` をそのまま補助列にする。"""
+
+    labels: tuple[str, ...]
+    label_columns: tuple[str, ...]
+    largest_cluster: int
+
+
+def assess_positions(
+    points: list[tuple[float, float]], rows: list[dict], field_names: tuple[str, ...]
+) -> PositionAssessment:
+    """各行に `unique / site / fallback` を付ける。
+
+    地名の列が1つも無ければ「地名が違う」と言えないので、重なりは全部 `site` になる。
+    その場合 `label_columns` が空になるので、下流はそれを見て判断すること。
+    """
+    label_columns = tuple(n for n in field_names if LABEL_COLUMN_RE.match(n))
+    pairs = list(zip(points, rows, strict=False))
+    clusters: dict[tuple[float, float], list[dict]] = defaultdict(list)
+    for point, row in pairs:
+        clusters[point].append(row)
+
+    verdicts: dict[tuple[float, float], str] = {}
+    largest = 0
+    for point, members in clusters.items():
+        largest = max(largest, len(members))
+        if len(members) == 1:
+            verdicts[point] = POSITION_UNIQUE
+            continue
+        distinct = {tuple(row.get(name, "") for name in label_columns) for row in members}
+        verdicts[point] = (
+            POSITION_FALLBACK if label_columns and len(distinct) > 1 else POSITION_SITE
+        )
+
+    return PositionAssessment(
+        labels=tuple(verdicts[point] for point, _ in pairs),
+        label_columns=label_columns,
+        largest_cluster=largest,
+    )
+
+
 def coordinate_quality(
     points: list[tuple[float, float]],
     rows: list[dict],
@@ -280,33 +327,18 @@ def coordinate_quality(
 ) -> CoordinateQuality:
     """座標と属性から `unique / site / fallback` を数える。
 
-    地名の列が1つも無ければ「地名が違う」と言えないので、重なりは全部 `site` になる。
-    その場合 `label_columns` が空になるので、下流はそれを見て判断すること。
+    数え方の実体は `assess_positions`。**1行ごとの判定を先に出し、それを数える**ので、
+    変換層が付ける補助列と、ここで報告する件数は必ず一致する。
     """
-    labels = tuple(n for n in field_names if LABEL_COLUMN_RE.match(n))
-    clusters: dict[tuple[float, float], list[dict]] = defaultdict(list)
-    for point, row in zip(points, rows, strict=False):
-        clusters[point].append(row)
-
-    unique = site = fallback = largest = 0
-    for members in clusters.values():
-        largest = max(largest, len(members))
-        if len(members) == 1:
-            unique += 1
-            continue
-        distinct = {tuple(row.get(name, "") for name in labels) for row in members}
-        if labels and len(distinct) > 1:
-            fallback += len(members)
-        else:
-            site += len(members)
-
+    assessment = assess_positions(points, rows, field_names)
+    counts = Counter(assessment.labels)
     return CoordinateQuality(
-        n=unique + site + fallback,
-        unique=unique,
-        site=site,
-        fallback=fallback,
-        label_columns=labels,
-        largest_cluster=largest,
+        n=len(assessment.labels),
+        unique=counts[POSITION_UNIQUE],
+        site=counts[POSITION_SITE],
+        fallback=counts[POSITION_FALLBACK],
+        label_columns=assessment.label_columns,
+        largest_cluster=assessment.largest_cluster,
         sampled=sampled,
     )
 
@@ -467,15 +499,27 @@ def identify(
     容れ物なら中を開き、素のファイルならそれ自身を見る。
     展開できなかったものは `failures` に残る（**黙って消さない**）。
     """
+    return analyze(data, name, options=options)[0]
+
+
+def analyze(
+    data: bytes, name: str = "", *, options: Options = DEFAULT_OPTIONS
+) -> tuple[IdentifyResult, list[tuple[Dataset, dict[str, Member]]]]:
+    """`identify` に加えて、各データセットの素になったメンバも返す。
+
+    変換層（Layer4）は判定結果だけでなく**元のバイト列**が要る。
+    そこで判定をやり直させないための入口。
+    """
     unpacked = unpack(data, name, limits=options.unpack_limits)
-    datasets, others = _build(list(unpacked.members), options)
-    return IdentifyResult(
+    pairs, others = _build(list(unpacked.members), options)
+    result = IdentifyResult(
         source=name or "input",
-        datasets=tuple(datasets),
+        datasets=tuple(dataset for dataset, _ in pairs),
         others=tuple(others),
         failures=unpacked.failures,
         truncated=unpacked.truncated,
     )
+    return result, pairs
 
 
 def _dirname(path: str) -> str:
@@ -487,17 +531,19 @@ def _stem(name: str) -> str:
     return name.rsplit(".", 1)[0] if "." in name else name
 
 
-def _build(members: list[Member], options: Options) -> tuple[list[Dataset], list[FileInfo]]:
+def _build(
+    members: list[Member], options: Options
+) -> tuple[list[tuple[Dataset, dict[str, Member]]], list[FileInfo]]:
     groups: dict[tuple[str, str], list[Member]] = defaultdict(list)
     for member in members:
         groups[(_dirname(member.path), _stem(member.name).lower())].append(member)
 
-    datasets: list[Dataset] = []
+    pairs: list[tuple[Dataset, dict[str, Member]]] = []
     others: list[FileInfo] = []
     for members_in_group in groups.values():
         by_suffix = {m.suffix: m for m in members_in_group}
         if ".shp" in by_suffix:
-            datasets.append(_identify_shapefile(by_suffix, options))
+            pairs.append((_identify_shapefile(by_suffix, options), by_suffix))
             leftovers = [m for m in members_in_group if m.suffix not in SHAPEFILE_SIDECARS]
         else:
             leftovers = list(members_in_group)
@@ -505,13 +551,13 @@ def _build(members: list[Member], options: Options) -> tuple[list[Dataset], list
         for member in leftovers:
             dataset = _identify_single(member, options)
             if dataset is not None:
-                datasets.append(dataset)
+                pairs.append((dataset, {member.suffix: member}))
             else:
                 others.append(_file_info(member))
 
-    datasets.sort(key=lambda d: d.name)
+    pairs.sort(key=lambda pair: pair[0].name)
     others.sort(key=lambda o: o.path)
-    return datasets, others
+    return pairs, others
 
 
 def _file_info(member: Member) -> FileInfo:

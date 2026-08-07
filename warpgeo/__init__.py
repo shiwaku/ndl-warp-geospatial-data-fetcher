@@ -3,12 +3,21 @@
 WARP（インターネット資料収集保存事業）にしか現存しない地理空間データを、
 発見 → 取得 → 素性判定 → 変換 まで一貫して扱う。
 
-現在実装済みなのは Layer1（discover）・Layer2（fetch）・Layer3（identify）。
-詳細は DESIGN.md を参照。
+Layer1（discover）から Layer4（convert）まで実装済み。詳細は DESIGN.md を参照。
 """
 
 from .archive import ArchiveError, Member, Unpacked, restore_name, unpack
 from .client import WarpClient
+from .convert import (
+    ConvertError,
+    ConvertOptions,
+    ConvertOutcome,
+    ConvertRefused,
+    ConvertResult,
+    CrsPlan,
+    convert,
+    plan_crs,
+)
 from .discover import Candidate, discover
 from .errors import (
     CollectionIdNotFoundError,
@@ -80,4 +89,12 @@ __all__ = [
     "CrsInfo",
     "CoordinateQuality",
     "Options",
+    "convert",
+    "plan_crs",
+    "ConvertOptions",
+    "ConvertOutcome",
+    "ConvertResult",
+    "ConvertError",
+    "ConvertRefused",
+    "CrsPlan",
 ]

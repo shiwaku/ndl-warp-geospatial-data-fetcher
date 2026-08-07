@@ -45,9 +45,13 @@ $ pip install git+https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher.gi
 
 Python 3.11 以上。依存は `httpx` のみ。
 
-発見・取得・**素性判定まで標準ライブラリだけで動く**。
-GDAL も geopandas も要らない。取り出したデータを実際に変換する段（Layer 4）で
-初めて `[convert]` を足す。
+発見・取得・素性判定に加え、**GeoJSON への変換まで標準ライブラリだけで動く**。
+GDAL も geopandas も要らない。FlatGeobuf / GeoParquet と、
+日本測地系からの実際の座標変換にだけ `[convert]` を足す。
+
+```console
+$ pip install 'git+https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher.git#egg=warpgeo[convert]'
+```
 
 ## 使い方
 
@@ -73,6 +77,9 @@ $ warpgeo fetch --manifest work/manifest.jsonl --output out/
 
 # 5. 中身を開いて素性を確かめる（WARP には繋がない）
 $ warpgeo identify
+
+# 6. 現代の形式に変換する
+$ warpgeo convert --to geojson -o out/
 ```
 
 ### 実例: 2003年版・地下水データベース
@@ -138,6 +145,49 @@ kantou.zip
 判定結果は来歴付きで `work/identify.jsonl` に残る。
 `.lzh` の展開だけは標準ライブラリでできないので、
 `pip install lhafile` か `lha`／`7z` があれば使う（無ければ理由を添えて失敗として記録する）。
+
+## 変換（convert）
+
+```console
+$ warpgeo convert --to geojson -o out/
+kantou.zip
+  out/関東.geojson  11,361 地物  EPSG:4612 →（座標は変換なし） EPSG:4326
+      根拠 JGD2000（変換済みフラグ列）
+      註 S_TKY2JGD が示すとおり測地系変換は済んでいる。**二重変換の禁止** — …
+      註 補助列 _position_quality は本ツールの導出であり原本には無い（代表点の疑い 46.1%）
+      註 属性は原本のまま文字列で出している（数値化していない）
+```
+
+**判らないものは変換しない。**
+
+```console
+$ warpgeo convert wells.zip -o out/
+  断った wells: «wells» の測地系は「不明」。…
+      根拠があるなら --assume-crs EPSG:4301（日本測地系）のように明示すること
+$ echo $?
+1
+```
+
+測地系変換をしてよいかは `identify` の判定が決め、変換層はそれを覆せません。
+覆せるのは `--assume-crs` を明示したときだけで、そのときは
+**「利用者の指定による」と成果物に記録されます**。
+断ったデータセットは標準エラーに必ず出るので、
+「出力に無い＝元々無かった」と読み違えることがありません。
+
+そのほかの約束。
+
+- **原本の欠陥は直さない。** 属性は dbf に入っていた文字列のまま出す。
+  `0.00` を数値の 0 に直すと、空欄由来の 0 と真の 0 が永久に区別できなくなる。
+  数値にしたい場合は `--numeric` を明示して選ぶ
+- **来歴は成果物に埋め込む。** GeoJSON なら `warpgeo` メンバとして本体に、
+  FlatGeobuf / GeoParquet なら併置する `.provenance.json` に
+- **導出した値には印を付ける。** 座標の質は `_position_quality`
+  （`unique` / `site` / `fallback`）という補助列になる。原本の列とは接頭辞で区別できる
+
+GeoJSON への変換は**依存なしで動く**。
+FlatGeobuf・GeoParquet と、日本測地系からの実際の座標変換だけは
+`pip install 'warpgeo[convert]'` が要る（無ければ理由を添えて断る）。
+JGD2000 と WGS84 の差は実用上無視できるため、この間は座標を触らず宣言し直すだけにしてある。
 
 ## 発見の3つの経路
 
@@ -221,7 +271,7 @@ WARP には Wayback の CDX API に相当するものが無く、
 | Layer 1 | discover（TimeMap / クロール / 全文検索） | 実装済み |
 | Layer 2 | fetch（コレクションID解決・生バイト取得・来歴） | 実装済み |
 | Layer 3 | identify（展開・文字コード・CRS・座標品質） | 実装済み |
-| Layer 4 | convert（GeoJSON / FlatGeobuf / GeoParquet） | 未実装 |
+| Layer 4 | convert（GeoJSON / FlatGeobuf / GeoParquet） | 実装済み |
 
 設計の全体像は [`DESIGN.md`](DESIGN.md)。
 

@@ -129,6 +129,108 @@ def iter_points(data: bytes) -> Iterator[tuple[float, float]]:
             yield struct.unpack("<2d", content[4:20])
 
 
+# -- 幾何の読み出し ------------------------------------------------------------
+#
+# Layer4（変換）のための読み出し。**素性判定には要らない**が、
+# ここまで読めるなら変換にも自前で足りる。
+#
+# シェープタイプの Z / M 付きは、基本の幾何に配列が後ろへ足されているだけ。
+# 基本形に落として扱う。
+
+BASE_SHAPE_TYPE = {
+    1: 1, 11: 1, 21: 1,          # Point
+    3: 3, 13: 3, 23: 3,          # PolyLine
+    5: 5, 15: 5, 25: 5,          # Polygon
+    8: 8, 18: 8, 28: 8,          # MultiPoint
+}
+SHAPE_HAS_Z = frozenset({11, 13, 15, 18})
+
+
+def _unpack_points(content: bytes, offset: int, count: int) -> list[list[float]]:
+    values = struct.unpack_from(f"<{count * 2}d", content, offset)
+    return [[values[i], values[i + 1]] for i in range(0, count * 2, 2)]
+
+
+def _ring_is_clockwise(ring: list[list[float]]) -> bool:
+    """符号付き面積で外輪（時計回り）か穴（反時計回り）かを見る。
+
+    シェープファイルの約束は「外輪は時計回り、穴は反時計回り」。
+    GeoJSON（RFC 7946）はその逆を求めるので、書き出す側で反転する。
+    """
+    total = 0.0
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:], strict=False):
+        total += (x2 - x1) * (y2 + y1)
+    return total > 0
+
+
+def read_geometry(shape_type: int, content: bytes, *, include_z: bool = False) -> dict | None:
+    """1レコードの幾何を GeoJSON の形で返す。Null や未対応なら None。
+
+    **途中で切れたレコードは例外にせず None を返す。** アーカイブから掘り出した
+    ファイルは平気で壊れているので、1件のために全体を落としたくない。
+    """
+    base = BASE_SHAPE_TYPE.get(shape_type)
+    if base is None:
+        return None                       # Null（0）と MultiPatch（31）はここ
+    want_z = include_z and shape_type in SHAPE_HAS_Z
+
+    try:
+        if base == 1:
+            x, y = struct.unpack_from("<2d", content, 4)
+            point = [x, y, struct.unpack_from("<d", content, 20)[0]] if want_z else [x, y]
+            return {"type": "Point", "coordinates": point}
+
+        if base == 8:
+            count = struct.unpack_from("<i", content, 36)[0]
+            points = _unpack_points(content, 40, count)
+            if want_z:
+                zs = struct.unpack_from(f"<{count}d", content, 40 + count * 16 + 16)
+                points = [[*p, z] for p, z in zip(points, zs, strict=True)]
+            return {"type": "MultiPoint", "coordinates": points}
+
+        n_parts, n_points = struct.unpack_from("<2i", content, 36)
+        starts = list(struct.unpack_from(f"<{n_parts}i", content, 44))
+        points_at = 44 + n_parts * 4
+        points = _unpack_points(content, points_at, n_points)
+        if want_z:
+            zs = struct.unpack_from(f"<{n_points}d", content, points_at + n_points * 16 + 16)
+            points = [[*p, z] for p, z in zip(points, zs, strict=True)]
+    except struct.error:
+        return None
+
+    bounds = [*starts, n_points]
+    parts = [points[bounds[i] : bounds[i + 1]] for i in range(n_parts)]
+    parts = [part for part in parts if part]
+    if not parts:
+        return None
+
+    if base == 3:
+        if len(parts) == 1:
+            return {"type": "LineString", "coordinates": parts[0]}
+        return {"type": "MultiLineString", "coordinates": parts}
+
+    # ポリゴン。時計回りの輪が外輪、反時計回りが穴。GeoJSON は逆向きを求めるので反転する。
+    polygons: list[list[list[list[float]]]] = []
+    for ring in parts:
+        reversed_ring = ring[::-1]
+        if _ring_is_clockwise(ring) or not polygons:
+            polygons.append([reversed_ring])
+        else:
+            polygons[-1].append(reversed_ring)
+    if len(polygons) == 1:
+        return {"type": "Polygon", "coordinates": polygons[0]}
+    return {"type": "MultiPolygon", "coordinates": polygons}
+
+
+def iter_geometries(data: bytes, *, include_z: bool = False) -> Iterator[dict | None]:
+    """レコード順に幾何を返す。読めなかったレコードは None（**飛ばさない**）。
+
+    飛ばすと属性との対応がずれる。ずれた対応は後から直せない。
+    """
+    for _number, shape_type, content in iter_records(data):
+        yield read_geometry(shape_type, content, include_z=include_z)
+
+
 # -- dbf -----------------------------------------------------------------------
 
 
