@@ -11,6 +11,8 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 任意依存を入れない構成。**GeoJSON までは httpx だけで動く**ことが設計の要なので、
+  # 既定のジョブはあえて `[convert]` を入れずに回す。
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -34,3 +36,22 @@ jobs:
 
       - name: テスト（live マーカーは除外される）
         run: pytest -q
+
+  # 任意依存を入れた構成。FlatGeobuf / GeoParquet と、測地系が本当に違う場合の
+  # 座標変換はここでだけ実行される（上のジョブでは skip される）。
+  # 片方だけ回していると、どちらかの経路が黙って壊れる。
+  test-convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 依存をインストール（変換層の任意依存つき）
+        run: pip install -e '.[dev,convert]'
+
+      - name: テスト（skip されていないことも確かめる）
+        run: pytest -q -rs

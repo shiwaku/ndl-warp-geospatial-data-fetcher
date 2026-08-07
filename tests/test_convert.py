@@ -26,12 +26,17 @@ from warpgeo.convert import (
 from warpgeo.identify import identify
 from warpgeo.shapefile import read_geometry
 
-PRJ_TOKYO = 'GEOGCS["Tokyo",DATUM["Tokyo",SPHEROID["Bessel_1841",6377397.155,299.1528128]]]'
 PRJ_JGD2000 = 'GEOGCS["JGD2000",DATUM["Japanese_Geodetic_Datum_2000"]]'
 
 # 任意依存。**無くても GeoJSON への変換は通る**ことが設計の要なので、
 # 有無で分岐するのはここだけに閉じ込める。
+#
+# pyproj が要るのは「測地系が本当に違う場合の座標変換」だけ。
+# JGD2000↔WGS84 は同一視するので、日本の変換済みデータは依存なしで変換できる。
 HAS_GEOPANDAS = importlib.util.find_spec("geopandas") is not None
+HAS_PYPROJ = importlib.util.find_spec("pyproj") is not None
+
+needs_pyproj = pytest.mark.skipif(not HAS_PYPROJ, reason="pyproj が無い（[convert] 未導入）")
 
 
 def make_wells_zip(
@@ -71,6 +76,7 @@ def test_測地系が不明なら変換しない(tmp_path):
     assert not list(tmp_path.iterdir())       # 何も書かない
 
 
+@needs_pyproj
 def test_利用者が明示すれば変換する(tmp_path):
     outcome = convert(
         make_wells_zip(), "wells.zip", tmp_path, options=ConvertOptions(assume_crs=4301)
@@ -82,6 +88,7 @@ def test_利用者が明示すれば変換する(tmp_path):
     assert any("利用者の指定" in c for c in result.plan.caveats)
 
 
+@needs_pyproj
 def test_日本測地系からの変換で座標が動く(tmp_path):
     """東京付近で数百メートル。動かないなら変換していない。"""
     outcome = convert(
@@ -126,6 +133,7 @@ def test_変換済みフラグの警告が成果物にも残る(tmp_path):
     assert any("二重変換の禁止" in c for c in block["caveats"])
 
 
+@needs_pyproj
 def test_判定を上書きしたことが記録される(tmp_path):
     outcome = convert(
         make_wells_zip(prj=PRJ_JGD2000), "wells.zip", tmp_path,

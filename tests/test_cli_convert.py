@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 
 import pytest
@@ -69,6 +70,9 @@ def test_断ったものは標準エラーに出て終了コードが1(plain_zip
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("pyproj") is None, reason="pyproj が無い（[convert] 未導入）"
+)
 def test_利用者が座標系を明示すれば変換する(plain_zip, tmp_path):
     argv = ["convert", str(plain_zip), "-o", str(tmp_path / "out"),
             "--assume-crs", "EPSG:4301"]

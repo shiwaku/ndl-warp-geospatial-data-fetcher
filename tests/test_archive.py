@@ -176,14 +176,21 @@ def test_書庫の入っていない自己解凍exeは失敗として残す():
     assert result.failures and "見つからない" in result.failures[0].reason
 
 
-def test_lzhは展開手段が無ければ理由を残す():
-    """当時の日本では lzh が主流。「非対応」で黙らせず、次の手を示す。"""
-    data = b"\x20\x00-lh5-" + b"\x00" * 64
+def test_開けないlzhは理由を添えて失敗として残す():
+    """当時の日本では lzh が主流。「非対応」で黙らせず、必ず理由を残す。
+
+    展開手段（`lhafile` / `lha` / `7z`）が何もない環境と、あるが中身が壊れている環境で
+    **理由の文面は違う**。文面ではなく「理由が付いていること」を確かめる。
+    ここを文面で縛ると、7z が入っている CI だけ落ちる。
+    """
+    data = b"\x20\x00-lh5-" + b"\x00" * 64      # lzh を騙るだけの壊れたバイト列
     result = unpack(data, "data.lzh")
-    if result.failures:
-        assert "lha" in result.failures[0].reason or "開けない" in result.failures[0].reason
-    else:                                        # lhafile / lha がある環境
-        assert len(result) >= 0
+
+    assert len(result) == 0
+    assert len(result.failures) == 1
+    failure = result.failures[0]
+    assert failure.path == "data.lzh"
+    assert failure.reason.strip()               # 空の理由は理由ではない
 
 
 # -- 容れ物の判定 --------------------------------------------------------------
