@@ -249,12 +249,20 @@ Layer3 の出力を取得物ごとのファイルに分けず 1本の jsonl に�
 warpgeo timemap  <URL>                     # 収集日時を一覧
 warpgeo search   <キーワード> [--geo-only]  # 全文検索で起点を探す
 warpgeo discover <URL> [--at TS] [--depth N] [--scope PREFIX]
-warpgeo fetch    [--manifest F] [--at TS] [--rate 2.0]
+warpgeo fetch    [--manifest F] [--at TS] [--include GLOB] [--exclude GLOB] [--rate 2.0]
 warpgeo identify [PATH...] [--json]        # 省略時は work/index.jsonl の取得物すべて
 warpgeo convert  [PATH...] [--to geojson|fgb|parquet] [--crs EPSG:4326]
                           [--assume-crs EPSG] [--numeric]
 warpgeo formats                            # 対応形式の一覧
 ```
+
+`fetch` の `--at` は manifest に記録された収集回も上書きする。
+manifest の timestamp は**一覧ページを辿った回**であって、実体を取るべき回とは
+限らない（1.2）。ここで `--at` が効かないと「指定したのに黙って無視される」ことになり、
+この道具で一番起きやすい間違いを道具自身が誘発してしまう。
+`--include` / `--exclude` も同じ理由で要る。絞る手段が無ければ、
+利用者は manifest を手で書き換えることになる（実際そうなっていた）。
+落とした件数は必ず標準エラーに出す。黙って減らすと「元々無かった」と読み違える。
 
 段階実行を既定にする。
 アーカイブ相手の作業は「discover の結果を人が見て絞る」工程が必ず入るため、

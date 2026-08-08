@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import logging
 import os
@@ -103,7 +104,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_fe = sub.add_parser("fetch", help="生データを取得する")
     p_fe.add_argument("urls", nargs="*", help="原URL または WARP URL")
     p_fe.add_argument("--manifest", type=Path, help="discover が出した manifest.jsonl から取得する")
-    p_fe.add_argument("--at", metavar="TS", help="収集日時（14桁。省略時は最新）")
+    # 一覧ページを辿った収集回と、実体を取る収集回は別に選ぶ必要がある（1.2 / 2章）。
+    # manifest の timestamp は一覧ページ側の収集回なので、--at はそれも上書きする。
+    # 上書きしないと「指定したのに黙って無視される」という最悪の挙動になる。
+    p_fe.add_argument(
+        "--at", metavar="TS",
+        help="収集日時（14桁。manifest の収集回も上書きする。省略時は manifest の値／最新）")
+    # 実データでは「一覧に47都道府県と地域別8本が混在し、欲しいのは後者だけ」
+    # のように候補を絞る工程が必ず入る。ここが無いと利用者が自分で
+    # manifest を書き換える羽目になり、道具として穴になる。
+    p_fe.add_argument("--include", metavar="GLOB", action="append",
+                      help="ファイル名がこのパターンに一致するものだけ取る（複数指定可）")
+    p_fe.add_argument("--exclude", metavar="GLOB", action="append",
+                      help="ファイル名がこのパターンに一致するものを除く（複数指定可）")
     # discover が出した候補はそのまま全部取るのが既定。実データでは
     # リンクテキストが «関東» のような地名だけでスコア1に留まることが普通にあり、
     # ここを2にすると manifest がまるごと空振りする。
@@ -259,8 +272,10 @@ def cmd_discover(args: argparse.Namespace, client: WarpClient) -> int:
     return 0
 
 
-def _urls_from_manifest(path: Path, min_score: int) -> list[tuple[str, str | None]]:
+def _urls_from_manifest(path: Path, min_score: int) -> tuple[list[tuple[str, str | None]], int]:
+    """manifest を読む。戻り値は (候補, スコアで落とした件数)。"""
     out: list[tuple[str, str | None]] = []
+    dropped = 0
     with path.open(encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
@@ -268,17 +283,60 @@ def _urls_from_manifest(path: Path, min_score: int) -> list[tuple[str, str | Non
                 continue
             entry = json.loads(line)
             if entry.get("score", 0) < min_score:
+                dropped += 1
                 continue
             out.append((entry["url"], entry.get("timestamp")))
-    return out
+    return out, dropped
+
+
+def _filename_of(url: str) -> str:
+    return url.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
+
+
+def _apply_filters(
+    targets: list[tuple[str, str | None]],
+    include: list[str] | None,
+    exclude: list[str] | None,
+) -> tuple[list[tuple[str, str | None]], int]:
+    """ファイル名の glob で候補を絞る。戻り値は (残った候補, 除いた件数)。"""
+    if not include and not exclude:
+        return targets, 0
+    kept: list[tuple[str, str | None]] = []
+    for url, timestamp in targets:
+        name = _filename_of(url)
+        if include and not any(fnmatch.fnmatch(name, pat) for pat in include):
+            continue
+        if exclude and any(fnmatch.fnmatch(name, pat) for pat in exclude):
+            continue
+        kept.append((url, timestamp))
+    return kept, len(targets) - len(kept)
 
 
 def cmd_fetch(args: argparse.Namespace, client: WarpClient) -> int:
     targets: list[tuple[str, str | None]] = [(u, args.at) for u in args.urls]
+    dropped_by_score = 0
     if args.manifest:
-        targets += _urls_from_manifest(args.manifest, args.min_score)
+        from_manifest, dropped_by_score = _urls_from_manifest(args.manifest, args.min_score)
+        # --at は manifest の収集回より優先する。一覧ページを辿った収集回で
+        # 実体まで取ってしまう事故が、この道具で一番起きやすい間違いなので。
+        if args.at:
+            from_manifest = [(url, args.at) for url, _ in from_manifest]
+        targets += from_manifest
+
+    targets, dropped_by_filter = _apply_filters(targets, args.include, args.exclude)
+
+    # 落としたものは必ず告げる。黙って減らすと「元々無かった」と読み違える。
+    if dropped_by_score:
+        print(f"スコア {args.min_score} 未満で除外: {dropped_by_score} 件", file=sys.stderr)
+    if dropped_by_filter:
+        print(f"--include/--exclude で除外: {dropped_by_filter} 件", file=sys.stderr)
+
     if not targets:
-        print("取得するURLが無い。URL を指定するか --manifest を渡すこと。", file=sys.stderr)
+        if dropped_by_score or dropped_by_filter:
+            print("絞り込みの結果、取得するものが残らなかった。"
+                  "--min-score や --include/--exclude を見直すこと。", file=sys.stderr)
+        else:
+            print("取得するURLが無い。URL を指定するか --manifest を渡すこと。", file=sys.stderr)
         return 2
 
     if args.dry_run:
