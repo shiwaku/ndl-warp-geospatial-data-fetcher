@@ -72,6 +72,9 @@ $ warpgeo timemap http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip
   20090217012940  2009-02-17 01:29:40 UTC
   ...
 
+# 2b. どの収集回が充実しているかを、落とさずに測って比べる
+$ warpgeo timemap http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip --sizes
+
 # 3. 配布ページを辿って候補を集める
 $ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html \
       --depth 0 -o work/manifest.jsonl
@@ -198,6 +201,34 @@ GeoJSON への変換は**依存なしで動く**。
 FlatGeobuf・GeoParquet と、日本測地系からの実際の座標変換だけは
 `pip install 'warpgeo[convert]'` が要る（無ければ理由を添えて断る）。
 JGD2000 と WGS84 の差は実用上無視できるため、この間は座標を触らず宣言し直すだけにしてある。
+
+## 収集回を選ぶ（`timemap --sizes`）
+
+同じURLでも収集回によって中身は違う。配布開始直後でまだ一部しか置かれていない回、
+サイト閉鎖の直前でファイルが消えている回、実体が揃っている回が混ざる。
+**TimeMap は日時しか返さないので、日時からは判らない。**
+
+```console
+$ warpgeo timemap http://example.go.jp/data/kantou.zip --sizes
+収集回: 14（うち 5 回を実測）
+
+  20041111072814  2004-11-11        12,043 bytes
+      最大の回の半分未満（中身が欠けている可能性）
+  20090217012940  2009-02-17       859,109 bytes ★ 推奨
+  ...
+  20110302012512  2011-03-02         4,210 bytes
+      データではなくHTMLが返る（収集時点でファイルが無かった見込み）
+```
+
+生データURLへの `HEAD` が `Content-Length` を返すので、**本文を落とさずに比べられる**
+（[`docs/warp-api-notes.md`](docs/warp-api-notes.md) §2.5）。
+`Content-Type` が HTML なら、その回にはファイルが無かったと分かる。
+
+**自動選択はしない。** サイズは代用の指標にすぎず、中身が正しいかは `identify` でしか
+判らない。道具は測って並べ、薦めるところまでにとどめる。
+実測した回がすべて同じ大きさなら、そう言う（更新されていないファイルでは普通に起きる）。
+
+1つの回を測るのに2リクエスト（閲覧用HTML + HEAD）かかる。既定は5回。
 
 ## 発見の3つの経路
 

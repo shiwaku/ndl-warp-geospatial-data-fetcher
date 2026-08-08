@@ -25,10 +25,12 @@ from .fetch import fetch_raw
 from .formats import FORMATS
 from .identify import Dataset, IdentifyResult, Options, identify
 from .meta import PROJECT_URL, __version__
+from .probe import DEFAULT_LIMIT as PROBE_LIMIT
+from .probe import all_same_size, notes_for, probe_captures, recommend, sample
 from .resolve import CaptureResolver
 from .search import DEFAULT_TARGETS, search_iter
 from .store import RawStore
-from .timemap import get_timemap
+from .timemap import TimeMap, get_timemap
 from .urls import parse_target
 
 log = logging.getLogger("warpgeo")
@@ -78,6 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tm = sub.add_parser("timemap", help="収集日時の一覧を表示する")
     p_tm.add_argument("url")
+    # TimeMap は日時しか返さない。「どの回が充実しているか」は実測しないと判らない。
+    p_tm.add_argument("--sizes", action="store_true",
+                      help="収集回ごとの大きさを HEAD で実測して比べる（リクエストを消費する）")
+    p_tm.add_argument("--limit", type=int, default=PROBE_LIMIT,
+                      help=f"--sizes で測る収集回の数（既定: {PROBE_LIMIT}。時系列に散らして選ぶ）")
+    p_tm.add_argument("--all", action="store_true",
+                      help="--sizes で全ての収集回を測る（回数が多いと時間もリクエストもかかる）")
     p_tm.add_argument("--json", action="store_true")
 
     p_se = sub.add_parser("search", help="WARP を全文検索して候補を探す（取得はしない）")
@@ -165,6 +174,10 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_timemap(args: argparse.Namespace, client: WarpClient) -> int:
     target = parse_target(args.url)
     timemap = get_timemap(client, target.original_url)
+
+    if args.sizes:
+        return _timemap_with_sizes(args, client, timemap)
+
     if args.json:
         print(json.dumps(
             {
@@ -182,6 +195,71 @@ def cmd_timemap(args: argparse.Namespace, client: WarpClient) -> int:
     print(f"{timemap.original_url}\n収集回: {len(timemap)}")
     for memento in timemap:
         print(f"  {memento.timestamp}  {memento.datetime:%Y-%m-%d %H:%M:%S} UTC")
+    if len(timemap) > 1:
+        print(
+            f"\n収集回が {len(timemap)} 回ある。どれを使うかは中身を見ないと決められない。"
+            "\n  warpgeo timemap <URL> --sizes    ← 大きさを実測して比べる",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _timemap_with_sizes(args: argparse.Namespace, client: WarpClient, timemap: TimeMap) -> int:
+    """収集回ごとの大きさを実測して並べる。
+
+    リクエストを消費するので、何回投げることになるかを先に告げる。
+    """
+    limit = None if args.all else args.limit
+    picked = sample(timemap.mementos, limit)
+    if not args.json:
+        print(
+            f"{len(picked)} 回を実測する（閲覧用HTML + HEAD で最大 {len(picked) * 2} リクエスト）",
+            file=sys.stderr,
+        )
+
+    probes = probe_captures(client, timemap, limit=limit)
+    best = recommend(probes)
+
+    if args.json:
+        print(json.dumps(
+            {
+                "original_url": timemap.original_url,
+                "count": len(timemap),
+                "probed": [p.to_dict() for p in probes],
+                "recommended": best.timestamp if best else None,
+            },
+            ensure_ascii=False, indent=2,
+        ))
+        return 0
+
+    print(f"{timemap.original_url}\n収集回: {len(timemap)}（うち {len(probes)} 回を実測）\n")
+    for probe in probes:
+        size = f"{probe.size:>12,} bytes" if probe.size else f"{'—':>18}"
+        mark = " ★ 推奨" if best and probe.timestamp == best.timestamp else ""
+        print(f"  {probe.timestamp}  {probe.memento.datetime:%Y-%m-%d}  {size}{mark}")
+        for note in notes_for(probe, probes):
+            print(f"      {note}")
+
+    # 表を出し切ってから講評する。パイプに流したときに順序が崩れないように。
+    sys.stdout.flush()
+
+    if best is None:
+        print("\n使えそうな収集回が見つからなかった。--all で全回を測るか、URL を見直すこと。",
+              file=sys.stderr)
+        return 1
+
+    if all_same_size(probes):
+        # 一度置かれたきり更新されていないファイルでは、これが普通に起きる。
+        # ここで「最大サイズの回」と言うのは正確でない。
+        reason = ("実測した回はすべて同じ大きさ。"
+                  "どれを選んでも中身は同じ見込み（最も古い回を挙げた）")
+    else:
+        reason = "最大サイズの回（同点なら最も古い回）"
+
+    print(f"\n推奨 --at {best.timestamp}"
+          f"\n  {reason}。"
+          "\n  **サイズは代用の指標にすぎない。** 中身が正しいかは identify で確かめること。",
+          file=sys.stderr)
     return 0
 
 
@@ -586,6 +664,15 @@ COMMANDS = {
 OFFLINE_COMMANDS = frozenset({"formats", "identify", "convert"})
 
 
+def build_client(args: argparse.Namespace) -> WarpClient:
+    """WARP クライアントを組む。
+
+    ここを関数にしてあるのは、CLI の出力そのものを WARP に繋がずに試せるようにするため。
+    テストは記録済み応答を返すクライアントに差し替える。
+    """
+    return WarpClient(rate=args.rate, user_agent=args.user_agent)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -607,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
 
     show_notice_once(args.work)
     try:
-        with WarpClient(rate=args.rate, user_agent=args.user_agent) as client:
+        with build_client(args) as client:
             return COMMANDS[args.command](args, client)
     except WarpError as exc:
         print(f"エラー: {exc}", file=sys.stderr)
