@@ -55,6 +55,10 @@ $ pip install 'git+https://github.com/shiwaku/ndl-warp-geospatial-data-fetcher.g
 
 ## 使い方
 
+> **自分が探しているデータを掘りたい人は [`docs/guide.md`](docs/guide.md) を読んでください。**
+> 探す・収集回を選ぶ・絞る・素性を確かめる、の判断基準を段階ごとに書いた手順書です。
+> 以下はコマンドの早見表です。
+
 段階実行が基本。`search` と `discover` は**候補を出すだけで取得はしない**。
 
 ```console
@@ -72,8 +76,9 @@ $ warpgeo timemap http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/kantou.zip
 $ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html \
       --depth 0 -o work/manifest.jsonl
 
-# 4. 取得する
-$ warpgeo fetch --manifest work/manifest.jsonl --output out/
+# 4. 欲しいものだけ、狙った収集回で取る（--dry-run で先に確認できる）
+$ warpgeo fetch --manifest work/manifest.jsonl \
+      --exclude '[0-9]*' --at 20090217012940 --output out/
 
 # 5. 中身を開いて素性を確かめる（WARP には繋がない）
 $ warpgeo identify
@@ -93,12 +98,17 @@ $ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html --d
   ...
 巡回 1 ページ / 失敗 0 / 候補 55 件（収集日時 20041111072814）
 
-$ warpgeo fetch --manifest work/manifest_region.jsonl
+$ warpgeo fetch --manifest work/manifest.jsonl --exclude '[0-9]*' --at 20090217012940
+--include/--exclude で除外: 47 件
   取得 kantou.zip  859,109 bytes  [zip]  @20090217012940
   ...
 成功 8 / 失敗 0
 コレクションID解決の節約: 7 リクエスト
 ```
+
+`--exclude` で都道府県別（`01.zip`〜`47.zip`）を落とし、`--at` で
+一覧ページとは別の収集回を指定している。**一覧ページを辿る収集回と、
+実体を取る収集回は別に選ぶ**必要があり、これがこの道具で一番の勘所。
 
 8本を展開すると合計 **57,847 点**。先行事例の記載値と一致する。
 
@@ -263,6 +273,15 @@ WARP には Wayback の CDX API に相当するものが無く、
 道具のリポジトリにデータを溜めるものではない。
 
 ---
+
+## 文書
+
+| 文書 | 読むとき |
+|---|---|
+| [`docs/guide.md`](docs/guide.md) | **自分が探しているデータを掘りたいとき**（手順書） |
+| [`docs/recipes/`](docs/recipes/) | 最後まで通した実例を見たいとき |
+| [`docs/warp-api-notes.md`](docs/warp-api-notes.md) | WARP の仕組みを知りたい・別の言語で実装したいとき |
+| [`DESIGN.md`](DESIGN.md) | なぜこの設計なのか、未解決の課題は何か |
 
 ## 実装状況
 

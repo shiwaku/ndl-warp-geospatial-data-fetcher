@@ -4,6 +4,10 @@ WARP にしか残っていない地理空間データを、発見から取得ま
 最後まで通すと、[mlit-groundwater-well-registry](https://github.com/shiwaku/mlit-groundwater-well-registry)
 が使ったのと同じシェープファイル 8本（合計 57,847 点）が手に入る。
 
+> **これは1件の作業記録。** 自分が探しているデータを掘るときの手順は
+> [`../guide.md`](../guide.md) にある。先にそちらを読むと、
+> ここで何を判断しているのかが分かりやすい。
+
 ## 背景
 
 国土交通省の全国地下水資料台帳（深井戸）は、現在配布されている都道府県別 zip では
@@ -62,19 +66,26 @@ $ warpgeo discover http://tochi.mlit.go.jp/tockok/tochimizu/F9/download.html \
 
 ### 4. 地域別8本だけを、2009年の収集回で取る
 
-```console
-$ python -c "
-import json
-rows = [json.loads(l) for l in open('work/manifest.jsonl', encoding='utf-8')]
-keep = [r for r in rows if not r['url'].rsplit('/', 1)[-1][0].isdigit()]
-for r in keep:
-    r['timestamp'] = '20090217012940'
-with open('work/manifest_region.jsonl', 'w', encoding='utf-8') as f:
-    for r in keep:
-        f.write(json.dumps(r, ensure_ascii=False) + '\n')
-"
+候補55件のうち、欲しいのは座標を持つ**地域別8本**だけ。
+都道府県別は `01.zip`〜`47.zip`、地域別は `kantou.zip` のような名前なので、
+**先頭が数字のものを落とせば**地域別だけが残る。
 
-$ warpgeo fetch --manifest work/manifest_region.jsonl --output out/
+収集回も差し替える。manifest に入っているのは一覧ページを辿った
+`20041111072814` だが、実体は 2009年の回から取る（手順2で見たとおり）。
+
+```console
+# 何を取りに行くか、先に確認する（WARP に接続しない）
+$ warpgeo fetch --manifest work/manifest.jsonl \
+      --exclude '[0-9]*' --at 20090217012940 --dry-run
+--include/--exclude で除外: 47 件
+
+8 件（--dry-run のため取得していない）
+  http://tochi.mlit.go.jp/tockok/tochimizu/F9/data/c_shikoku.zip  @20090217012940
+  ...
+
+# 確認できたら取る
+$ warpgeo fetch --manifest work/manifest.jsonl \
+      --exclude '[0-9]*' --at 20090217012940 --output out/
   取得 c_shikoku.zip  308,935 bytes  [zip]  @20090217012940
   取得 chuubu.zip     730,457 bytes  [zip]  @20090217012940
   取得 hokkaido.zip   411,321 bytes  [zip]  @20090217012940
@@ -91,22 +102,10 @@ $ warpgeo fetch --manifest work/manifest_region.jsonl --output out/
 「コレクションID解決の節約: 7」は、閲覧用HTMLの取得が8回で済むところ1回で済んだ、の意。
 コレクションIDが (サイト, 収集回) 単位で共有できるおかげ。
 
-### 5. 検証
+### 5. 点数を確かめる
 
-```console
-$ python -c "
-import json, struct, zipfile
-from pathlib import Path
-total = 0
-for line in open('work/index.jsonl', encoding='utf-8'):
-    r = json.loads(line)
-    z = zipfile.ZipFile(Path('work/raw') / f\"{r['sha256']}.bin\")
-    shp = z.read([i for i in z.infolist() if i.filename.lower().endswith('.shp')][0])
-    total += (len(shp) - 100) // 28
-print(total)
-"
-57847
-```
+次の手順の `identify` が zip ごとの点数を出す。合計は **57,847 点**で、
+先行事例の記載値と一致する。
 
 | zip | 点数 | 内部のファイル名（cp932） |
 |---|---:|---|
@@ -120,7 +119,7 @@ print(total)
 | kyuushuu.zip | 5,714 | 九州.shp |
 | **合計** | **57,847** | |
 
-### 5. 素性を確かめる
+### 6. 素性を確かめる
 
 ここから先は WARP に繋がない。取得済みのバイト列を開くだけ。
 
@@ -139,7 +138,7 @@ kantou.zip
 `S_TKY2JGD` 列があるので、このデータは**変換済み**だと判る。
 `prj` は無いが、フラグ列がその代わりの根拠になっている。
 
-### 6. GeoJSON にする
+### 7. GeoJSON にする
 
 ```console
 $ warpgeo convert --to geojson -o out/
