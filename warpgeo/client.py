@@ -111,6 +111,21 @@ class WarpClient:
         パス中に生の `http://` を含む。httpx に正規化させると壊れるため、
         `httpx.URL` を経由せず文字列のまま渡している。
         """
+        return self._request("GET", url_or_path, accept=accept)
+
+    def head(self, url_or_path: str, *, accept: str | None = None) -> httpx.Response:
+        """HEAD する。本文を落とさずに大きさと種別だけ見たいときに使う。
+
+        WARP は生データURL (`/{コレクションID}/{ts}id_/`) への HEAD に
+        `Content-Length` と `Content-Type` を付けて 200 を返す（実測）。
+        収集回ごとの中身の充実度を、ダウンロードせずに比べられる。
+        `Range` は受け付けない（404 が返る）ので、部分取得はできない。
+        """
+        return self._request("HEAD", url_or_path, accept=accept)
+
+    def _request(
+        self, method: str, url_or_path: str, *, accept: str | None = None
+    ) -> httpx.Response:
         url = self.absolute(url_or_path)
         headers = {"Accept": accept} if accept else None
         backoff = 2.0
@@ -119,7 +134,7 @@ class WarpClient:
         for attempt in range(self.retries):
             self._throttle()
             try:
-                response = self._http.get(url, headers=headers)
+                response = self._http.request(method, url, headers=headers)
                 self._last_request = time.monotonic()
             except httpx.HTTPError as exc:  # 接続断・タイムアウト等
                 last_exc = exc

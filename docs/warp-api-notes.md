@@ -52,6 +52,49 @@ $ curl -o /dev/null -w '%{http_code} %{content_type}\n' \
 200 で返る。**バイト列が期待した形式かを必ず確かめること。**
 HTML を zip として保存してしまうと、後段で原因不明の展開エラーになる。
 
+### 軽い解決手段は見つかっていない
+
+`/web/{ts}/` はリダイレクトせず HTML を直接 200 で返すため、
+`Location` ヘッダからコレクションIDを拾う道は無い（2026-08-08 実測）。
+
+```console
+$ curl -s -I 'https://warp.ndl.go.jp/web/20090217012940/http://tochi.mlit.go.jp/.../kantou.zip'
+HTTP/2 200
+content-type: text/html;charset=UTF-8      ← リダイレクトしない
+```
+
+TimeGate の Link ヘッダにも出ない。現状、36KB の HTML 本文を取る以外の道は無い。
+
+## 2.5 生データURLへの HEAD は効く（Range は効かない）
+
+**`/{コレクションID}/{ts}id_/` への HEAD は 200 を返し、
+`Content-Length` と `Content-Type` が付く**（2026-08-08 実測）。
+
+```console
+$ curl -s -I 'https://warp.ndl.go.jp/20090319/20090217012940id_/http://tochi.mlit.go.jp/.../kantou.zip'
+HTTP/2 200
+content-type: application/zip
+content-length: 859109
+```
+
+本文を落とさずに大きさと種別が判るので、**収集回ごとの中身の充実度を
+ダウンロードせずに比べられる**（`warpgeo timemap --sizes` がこれを使う）。
+`Content-Type` が `text/html` なら、収集時点でファイルが無く
+エラーページが保存されている、と判断できる。
+
+ただしコレクションIDの解決は依然として要るので、1つの収集回を測るのに
+**2リクエスト**（閲覧用HTML + HEAD）かかる。
+
+一方 **`Range` は受け付けない。** `Range: bytes=0-0` を付けると 404 が返る。
+
+```console
+$ curl -s -o /dev/null -w '%{http_code}\n' -H 'Range: bytes=0-0' \
+    'https://warp.ndl.go.jp/20090319/20090217012940id_/http://tochi.mlit.go.jp/.../kantou.zip'
+404
+```
+
+先頭数バイトだけ見て形式を判別する、といった使い方はできない。
+
 ## 3. TimeMap は使えるが、収集回はURLごとに違う
 
 ```console
